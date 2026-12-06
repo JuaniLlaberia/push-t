@@ -20,6 +20,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest", "jupyter"]
+vla = ["lerobot[smolvla,peft-dep]==0.7.0"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
