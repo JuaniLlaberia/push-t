@@ -40,6 +40,9 @@ class SmolVLATrainConfig:
         lr: peak learning rate.
         warmup_steps: linear warmup steps.
         decay_lr: final learning rate of the cosine decay (decays over all steps).
+        lora: fine-tune with LoRA adapters. False uses SmolVLA's default recipe instead: the
+            whole action expert and the state/action projections are trained, the VLM and
+            vision encoder stay frozen; the lora_* and full_training_modules settings are ignored.
         lora_r: LoRA rank.
         lora_alpha: LoRA alpha (scaling = alpha / r).
         lora_target_modules: regex of the modules that get LoRA adapters.
@@ -66,6 +69,7 @@ class SmolVLATrainConfig:
     lr: float = 1.0e-4
     warmup_steps: int = 1000
     decay_lr: float = 2.5e-6
+    lora: bool = True
     lora_r: int = 16
     lora_alpha: int = 32
     lora_target_modules: str = (
@@ -259,11 +263,6 @@ def build_train_command(
         f"--dataset.episodes={episodes}",
         f"--dataset.image_transforms.enable={str(cfg.image_augmentation).lower()}",
         f"--rename_map={json.dumps(cfg.rename_map)}",
-        "--peft.method_type=LORA",
-        f"--peft.r={cfg.lora_r}",
-        f"--peft.lora_alpha={cfg.lora_alpha}",
-        f"--peft.target_modules={cfg.lora_target_modules}",
-        f"--peft.full_training_modules={full_training}",
         f"--output_dir={out}",
         f"--job_name={cfg.name}",
         f"--seed={cfg.seed}",
@@ -274,6 +273,14 @@ def build_train_command(
         f"--num_workers={cfg.num_workers}",
         "--env_eval_freq=0",
     ]
+    if cfg.lora:
+        cmd += [
+            "--peft.method_type=LORA",
+            f"--peft.r={cfg.lora_r}",
+            f"--peft.lora_alpha={cfg.lora_alpha}",
+            f"--peft.target_modules={cfg.lora_target_modules}",
+            f"--peft.full_training_modules={full_training}",
+        ]
     # draccus reads CLI values as YAML, so "no" would arrive as False; it is LeRobot's default anyway.
     if cfg.mixed_precision != "no":
         cmd.append(f"--accelerator.mixed_precision={cfg.mixed_precision}")

@@ -151,6 +151,20 @@ def test_train_command_overrides():
     assert args["--policy.scheduler_decay_steps"] == "2"
     assert int(args["--policy.scheduler_warmup_steps"]) < 2
 
+def test_without_lora_no_peft_flags():
+    lora_cmd = build_train_command(SmolVLATrainConfig(), [0])
+    expert_cmd = build_train_command(SmolVLATrainConfig(lora=False), [0])
+    assert any(a.startswith("--peft.") for a in lora_cmd)
+    assert not any(a.startswith("--peft.") for a in expert_cmd)
+    assert [a for a in lora_cmd if not a.startswith("--peft.")] == expert_cmd
+
+def test_expert_config_differs_only_in_training_mode():
+    lora = load_smolvla_config("configs/smolvla_lora.yaml").to_dict()
+    expert = load_smolvla_config("configs/smolvla_expert.yaml").to_dict()
+    changed = {k for k in lora if lora[k] != expert[k]}
+    assert changed == {"name", "lora", "num_workers"}
+    assert expert["lora"] is False and expert["name"] == "smolvla_expert"
+
 def test_mixed_precision_no():
     assert SmolVLATrainConfig.from_dict({"mixed_precision": False}).mixed_precision == "no"
     cmd = build_train_command(SmolVLATrainConfig(mixed_precision="no"), [0])
