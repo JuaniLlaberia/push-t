@@ -27,6 +27,8 @@ FINAL_RUNS = [
     ("BC v0: frozen ResNet-18 features + MLP", "runs/bc_v0/eval/final_epoch_050/summary.json"),
     ("BC E4: ResNet-18 trained end to end, 84×84 crops", "runs/e4_end_to_end/eval/final_epoch_020/summary.json"),
     ("BC E7: E4 + action chunking (8 predicted, 4 executed)", "runs/e7_chunk_e4/eval/final_epoch_020/summary.json"),
+    ("SmolVLA (`lerobot/smolvla_base`), LoRA on the action expert", "runs/smolvla_lora/eval/final_020000/summary.json"),
+    ("SmolVLA (`lerobot/smolvla_base`), action expert fine-tuned", "runs/smolvla_expert/eval/final_020000/summary.json"),
 ]
 
 DEV_RUNS = [
@@ -37,6 +39,10 @@ DEV_RUNS = [
     ("E4: end-to-end encoder", "runs/e4_end_to_end/eval/epoch_020/summary.json", "runs/e4_end_to_end/history.json"),
     ("E7: v0 + action chunking", "runs/e7_chunk_v0/eval/epoch_050/summary.json", "runs/e7_chunk_v0/history.json"),
     ("E7: E4 + action chunking", "runs/e7_chunk_e4/eval/epoch_020/summary.json", "runs/e7_chunk_e4/history.json"),
+    ("SmolVLA LoRA, execute 8", "runs/smolvla_lora/eval/020000_n8/summary.json", "-"),
+    ("SmolVLA LoRA, execute 16", "runs/smolvla_lora/eval/020000_n16/summary.json", "-"),
+    ("SmolVLA expert, execute 8", "runs/smolvla_expert/eval/020000_n8/summary.json", "-"),
+    ("SmolVLA expert, execute 16", "runs/smolvla_expert/eval/020000_n16/summary.json", "-"),
 ]
 
 COMPARE_SEED = 0
@@ -65,6 +71,15 @@ EXAMPLES = [
     (f"{E4_FAILURES}/seed_3.mp4", "e4_seed3_near_miss.gif"),
     (f"{E4_DEV}/seed_1.mp4", "e4_seed1_complete_failure.gif"),
     (f"{E7_REPLAY}/seed_{E7_SEED}.mp4", f"e7_seed{E7_SEED}_success.gif"),
+]
+
+# SmolVLA on the same start as the E4/E7 example (dev runs, 8 actions executed per chunk)
+SMOLVLA_SEED = 2
+SMOLVLA_LORA_DEV = "runs/smolvla_lora/eval/020000_n8"
+SMOLVLA_EXPERT_DEV = "runs/smolvla_expert/eval/020000_n8"
+SMOLVLA_EXAMPLES = [
+    (f"{SMOLVLA_LORA_DEV}/seed_{SMOLVLA_SEED}.mp4", f"smolvla_lora_seed{SMOLVLA_SEED}_failure.gif"),
+    (f"{SMOLVLA_EXPERT_DEV}/seed_{SMOLVLA_SEED}.mp4", f"smolvla_expert_seed{SMOLVLA_SEED}_success.gif"),
 ]
 
 def load_summary(path: str) -> dict | None:
@@ -294,7 +309,10 @@ def main() -> None:
                                  f"coverage_seed{E7_SEED}_e4_vs_e7.png"))
     written.append(make_gif(f"{DP_DEV}/seed_{COMPARE_SEED}.mp4", f"dp_seed{COMPARE_SEED}_success.gif"))
     written.append(make_gif(f"{E4_DEV}/seed_{COMPARE_SEED}.mp4", f"e4_seed{COMPARE_SEED}_failure.gif", speed=2))
-    for src, name in EXAMPLES:
+    written.append(coverage_plot(SMOLVLA_SEED, [("SmolVLA LoRA", SMOLVLA_LORA_DEV, ORANGE),
+                                                ("SmolVLA expert", SMOLVLA_EXPERT_DEV, AQUA)],
+                                 f"coverage_seed{SMOLVLA_SEED}_smolvla.png"))
+    for src, name in EXAMPLES + SMOLVLA_EXAMPLES:
         gif = make_gif(src, name, speed=2)
         if gif is None:
             print(f"skipped {name}: {src} not found")
