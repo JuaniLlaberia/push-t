@@ -386,7 +386,8 @@ def format_summary(summary: EvalSummary, label: str = "") -> str:
 
 def main(argv: list[str] | None = None) -> EvalSummary:
     """
-    CLI: python -m pusht_bc.evaluate --checkpoint PATH | --pretrained-dp --seeds 0-49 [--record 0,1,2] [--out DIR]
+    CLI: python -m pusht_bc.evaluate --checkpoint PATH | --pretrained-dp | --smolvla DIR --seeds 0-49
+    [--record 0,1,2] [--out DIR] [--n-action-steps N]
 
     Args:
         argv: command-line arguments (None = sys.argv).
@@ -397,12 +398,16 @@ def main(argv: list[str] | None = None) -> EvalSummary:
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--checkpoint", help="checkpoint written by save_checkpoint")
     src.add_argument("--pretrained-dp", action="store_true", help="lerobot/diffusion_pusht")
+    src.add_argument("--smolvla", help="lerobot-train checkpoint, e.g. runs/smolvla_lora/train/checkpoints/020000")
     ap.add_argument("--seeds", default="0-49", help="e.g. 0-49 or 1000-1199 or 0,1,2")
     ap.add_argument("--record", default="", help="seeds to record as video, e.g. 0,1,2")
     ap.add_argument("--out", default=None, help="output dir (default: next to the checkpoint)")
     ap.add_argument("--max-steps", type=int, default=300)
     ap.add_argument("--device", default=None, help="override device (default: mps > cuda > cpu)")
+    ap.add_argument("--n-action-steps", type=int, default=None, help="--smolvla only: actions executed per chunk")
     args = ap.parse_args(argv)
+    if args.n_action_steps is not None and not args.smolvla:
+        ap.error("--n-action-steps only applies to --smolvla")
 
     seeds = parse_seeds(args.seeds)
     record = parse_seeds(args.record)
@@ -414,6 +419,13 @@ def main(argv: list[str] | None = None) -> EvalSummary:
         agent = PretrainedDiffusionAgent(device=device)
         label = "diffusion_pusht"
         out = args.out or "runs/diffusion_pusht/eval"
+    elif args.smolvla:
+        from .policies.smolvla import SmolVLAAgent
+
+        agent = SmolVLAAgent(args.smolvla, device, n_action_steps=args.n_action_steps)
+        tag = agent.step if args.n_action_steps is None else f"{agent.step}_n{agent.n_action_steps}"
+        label = f"{agent.run_dir.name}/{tag}"
+        out = args.out or str(agent.run_dir / "eval" / tag)
     else:
         ckpt = Path(args.checkpoint)
         agent = build_agent_from_checkpoint(ckpt, device)
