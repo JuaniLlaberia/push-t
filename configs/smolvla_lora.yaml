@@ -1,0 +1,29 @@
+name: smolvla_lora
+seed: 0
+base_policy: lerobot/smolvla_base
+dataset_repo_id: lerobot/pusht
+val_fraction: 0.1
+rename_map:
+  observation.image: observation.images.camera1
+chunk_size: 16
+n_action_steps: 8
+steps: 20000
+batch_size: 32
+save_freq: 5000
+log_freq: 200
+lr: 1.0e-4
+warmup_steps: 1000
+decay_lr: 2.5e-6
+lora_r: 16
+lora_alpha: 32
+lora_target_modules: '(model\.vlm_with_expert\.lm_expert\..*\.(q|v)_proj|model\.(action_time_mlp_in|action_time_mlp_out))'
+full_training_modules: [state_proj, action_in_proj, action_out_proj]
+mixed_precision: bf16
+image_augmentation: false
+num_workers: 4
+eval:
+  dev_seeds: [0, 49]
+  final_seeds: [1000, 1199]
+  max_steps: 300
+  record_seeds: [0, 1, 2]
+output_dir: runs
