@@ -14,7 +14,7 @@ from torch import nn
 from .config import resolve_path
 from .data import make_image_transform, env_obs_to_batch
 from .encoders import make_resnet18_encoder
-from .model import BCPolicy
+from .model import BCPolicy, FlowMatchingPolicy
 from .normalize import Normalizer
 from .utils import get_device, load_checkpoint, plot_coverage_over_time, write_video
 
@@ -105,7 +105,8 @@ def binomial_ci(successes: int, n: int, z: float = 1.96) -> tuple[float, float]:
 
 def load_policy_for_eval(checkpoint_path, device) -> tuple[nn.Module, dict]:
     """
-    Rebuild a trained BCPolicy with a frozen ResNet-18 attached and load its weights.
+    Rebuild a trained policy (BCPolicy or FlowMatchingPolicy, per cfg.head) with a frozen ResNet-18
+    attached and load its weights.
 
     Args:
         checkpoint_path: file written by save_checkpoint.
@@ -116,7 +117,15 @@ def load_policy_for_eval(checkpoint_path, device) -> tuple[nn.Module, dict]:
     ckpt = load_checkpoint(checkpoint_path)
     cfg = ckpt["config"]
 
-    model = BCPolicy(encoder=make_resnet18_encoder(), hidden_dim=cfg.hidden_dim, chunk_size=cfg.chunk_size)
+    if cfg.head == "flow":
+        model = FlowMatchingPolicy(
+            encoder=make_resnet18_encoder(),
+            hidden_dim=cfg.hidden_dim,
+            chunk_size=cfg.chunk_size,
+            flow_steps=cfg.flow_steps,
+        )
+    else:
+        model = BCPolicy(encoder=make_resnet18_encoder(), hidden_dim=cfg.hidden_dim, chunk_size=cfg.chunk_size)
     model.head.load_state_dict(ckpt["head"])
 
     if ckpt.get("encoder") is not None:
@@ -150,12 +159,14 @@ def build_agent_from_checkpoint(checkpoint_path, device=None) -> "BCAgent":
 
 class BCAgent:
     """
-    Wraps a trained BCPolicy for closed-loop use.
+    Wraps a trained BCPolicy or FlowMatchingPolicy for closed-loop use.
 
-    Same interface as PretrainedDiffusionAgent: reset() and act().
+    Same interface as PretrainedDiffusionAgent: reset() and act(). A FlowMatchingPolicy samples
+    a new chunk from fresh noise at every prediction.
 
     Args:
-        model: BCPolicy with its encoder attached (takes (B, 3, H, W) normalized images).
+        model: BCPolicy or FlowMatchingPolicy with its encoder attached (takes (B, 3, H, W)
+            normalized images).
         normalizer: the Normalizer used in training.
         device: device the model lives on.
         image_transform: optional callable on the (3, H, W) [0, 1] image, applied before

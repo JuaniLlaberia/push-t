@@ -10,7 +10,7 @@ from torch import nn
 
 from .config import Config, load_config
 from .encoders import make_resnet18_encoder
-from .model import BCPolicy
+from .model import BCPolicy, FlowMatchingPolicy
 from .normalize import Normalizer
 from .losses import bc_loss
 from .data import load_episode_indices, make_dataloaders, load_dataset_stats
@@ -33,23 +33,29 @@ class TrainResult:
     checkpoint_paths: list[str]
     best_val_loss: float
 
-def build_model(cfg: Config, device: torch.device) -> BCPolicy:
+def build_model(cfg: Config, device: torch.device) -> BCPolicy | FlowMatchingPolicy:
     """
     Construct the policy (no training logic).
 
     Args:
         cfg: experiment config. Cached path: encoder=None. Image path: ResNet-18,
-            frozen per cfg.freeze_encoder.
+            frozen per cfg.freeze_encoder. cfg.head picks BCPolicy ("regression") or
+            FlowMatchingPolicy ("flow").
         device: target device.
     Returns:
-        BCPolicy on device.
+        The policy on device.
     """
     encoder = None
 
     if not cfg.use_cached_features:
         encoder = make_resnet18_encoder(pretrained=True, frozen=cfg.freeze_encoder)
 
-    model = BCPolicy(encoder=encoder, hidden_dim=cfg.hidden_dim, chunk_size=cfg.chunk_size)
+    if cfg.head == "flow":
+        model = FlowMatchingPolicy(
+            encoder=encoder, hidden_dim=cfg.hidden_dim, chunk_size=cfg.chunk_size, flow_steps=cfg.flow_steps
+        )
+    else:
+        model = BCPolicy(encoder=encoder, hidden_dim=cfg.hidden_dim, chunk_size=cfg.chunk_size)
     return model.to(device)
 
 def build_optimizer(cfg: Config, model: nn.Module) -> torch.optim.Optimizer:
@@ -84,7 +90,7 @@ def train_one_epoch(model, loader, optimizer, normalizer, device, loss_kind: str
     One training pass over loader.
 
     Args:
-        model: BCPolicy.
+        model: BCPolicy (loss_kind on its output) or FlowMatchingPolicy (its flow_loss).
         loader: yields raw dicts: "features" (B, 512) or "observation.image" (B, 3, H, W)
             in [0, 1], "observation.state" (B, 2), "action" (B, 2) or (B, K, 2), and
             optionally "action_is_pad" (B, K) bool.
@@ -112,14 +118,16 @@ def train_one_epoch(model, loader, optimizer, normalizer, device, loss_kind: str
         state_normalized = normalizer.normalize_state(state)
         action_normalized = normalizer.normalize_action(action)
 
-        pred = model(features, state_normalized)
-
         if "action_is_pad" in batch:
             mask = ~batch["action_is_pad"].to(device)
         else:
             mask = None
 
-        loss = bc_loss(pred, action_normalized, kind=loss_kind, mask=mask)
+        if isinstance(model, FlowMatchingPolicy):
+            loss = model.flow_loss(features, state_normalized, action_normalized, mask=mask)
+        else:
+            pred = model(features, state_normalized)
+            loss = bc_loss(pred, action_normalized, kind=loss_kind, mask=mask)
         mean_loss.append(loss.item())
         if step_losses is not None:
             step_losses.append(loss.item())
@@ -134,16 +142,20 @@ def compute_val_loss(model, loader, normalizer, device, loss_kind: str = "mse") 
     """
     Mean loss over loader without updating parameters.
 
+    For a FlowMatchingPolicy the flow times and noise come from a generator seeded with 0, so
+    every call draws the same ones and the validation loss is comparable across epochs.
+
     Args:
-        model: BCPolicy.
+        model: BCPolicy or FlowMatchingPolicy.
         loader: same batch format as in train_one_epoch.
         normalizer: Normalizer.
         device: device the model lives on.
-        loss_kind: "mse" or "l1".
+        loss_kind: "mse" or "l1" (ignored by FlowMatchingPolicy, which always uses MSE).
     Returns:
         Mean loss as a Python float.
     """
     model.eval()
+    generator = torch.Generator().manual_seed(0)
 
     with torch.no_grad():
         mean_loss = []
@@ -161,14 +173,16 @@ def compute_val_loss(model, loader, normalizer, device, loss_kind: str = "mse") 
             state_normalized = normalizer.normalize_state(state)
             action_normalized = normalizer.normalize_action(action)
 
-            pred = model(features, state_normalized)
-
             if "action_is_pad" in batch:
                 mask = ~batch["action_is_pad"].to(device)
             else:
                 mask = None
 
-            loss = bc_loss(pred, action_normalized, kind=loss_kind, mask=mask)
+            if isinstance(model, FlowMatchingPolicy):
+                loss = model.flow_loss(features, state_normalized, action_normalized, mask=mask, generator=generator)
+            else:
+                pred = model(features, state_normalized)
+                loss = bc_loss(pred, action_normalized, kind=loss_kind, mask=mask)
             mean_loss.append(loss.item())
 
         return sum(mean_loss) / len(mean_loss)

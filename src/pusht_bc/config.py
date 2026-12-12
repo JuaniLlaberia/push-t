@@ -64,6 +64,9 @@ class Config:
         chunk_size: actions predicted per call (action chunking), or None.
         n_execute: actions executed per predicted chunk; required with chunk_size.
         loss: "mse" or "l1".
+        head: "regression" (the MLP outputs the action(s), trained with cfg.loss) or "flow" (flow matching:
+            the MLP outputs a velocity and actions are sampled from noise; requires chunk_size and loss "mse").
+        flow_steps: Euler integration steps when sampling from the flow head.
         batch_size: batch size.
         lr: AdamW learning rate.
         weight_decay: AdamW weight decay.
@@ -86,6 +89,8 @@ class Config:
     chunk_size: int | None = None
     n_execute: int | None = None
     loss: str = "mse"
+    head: str = "regression"
+    flow_steps: int = 10
     batch_size: int = 256
     lr: float = 1.0e-3
     weight_decay: float = 1.0e-4
@@ -97,6 +102,15 @@ class Config:
     def __post_init__(self) -> None:
         if self.loss not in ("mse", "l1"):
             raise ValueError(f"loss must be 'mse' or 'l1', got {self.loss!r}")
+        if self.head not in ("regression", "flow"):
+            raise ValueError(f"head must be 'regression' or 'flow', got {self.head!r}")
+        if self.head == "flow":
+            if self.chunk_size is None:
+                raise ValueError("head 'flow' requires chunk_size")
+            if self.loss != "mse":
+                raise ValueError("head 'flow' requires loss 'mse' (flow matching regresses the velocity with MSE)")
+        if self.flow_steps < 1:
+            raise ValueError(f"flow_steps must be >= 1, got {self.flow_steps}")
         if not 0.0 < self.val_fraction < 1.0:
             raise ValueError(f"val_fraction must be in (0, 1), got {self.val_fraction}")
         if not 0.0 < self.train_episode_fraction <= 1.0:
