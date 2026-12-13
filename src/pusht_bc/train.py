@@ -24,8 +24,8 @@ class TrainResult:
 
     Args:
         history: {"train_loss": [float per optimizer step], "val_loss": [float per epoch]}.
-        checkpoint_paths: one per epoch, in epoch order (epochs numbered from 1), written to
-            utils.checkpoint_path(cfg, epoch).
+        checkpoint_paths: one per saved epoch (every cfg.checkpoint_every epochs and the last), in
+            epoch order (epochs numbered from 1), written to utils.checkpoint_path(cfg, epoch).
         best_val_loss: min(history["val_loss"]).
     """
 
@@ -52,7 +52,11 @@ def build_model(cfg: Config, device: torch.device) -> BCPolicy | FlowMatchingPol
 
     if cfg.head == "flow":
         model = FlowMatchingPolicy(
-            encoder=encoder, hidden_dim=cfg.hidden_dim, chunk_size=cfg.chunk_size, flow_steps=cfg.flow_steps
+            encoder=encoder,
+            hidden_dim=cfg.hidden_dim,
+            chunk_size=cfg.chunk_size,
+            flow_steps=cfg.flow_steps,
+            flow_net=cfg.flow_net,
         )
     else:
         model = BCPolicy(encoder=encoder, hidden_dim=cfg.hidden_dim, chunk_size=cfg.chunk_size)
@@ -190,7 +194,7 @@ def compute_val_loss(model, loader, normalizer, device, loss_kind: str = "mse") 
 def train(cfg: Config) -> TrainResult:
     """
     Train a policy for cfg.epochs, logging train loss per step and val loss per epoch,
-    and saving a checkpoint every epoch.
+    and saving a checkpoint every cfg.checkpoint_every epochs and after the last one.
 
     Args:
         cfg: experiment config.
@@ -231,14 +235,15 @@ def train(cfg: Config) -> TrainResult:
 
         print(f"epoch {epoch}/{cfg.epochs} | train {epoch_loss:.4f} | val {val_epoch_loss:.4f}")
 
-        path = save_checkpoint(
-            path=checkpoint_path(cfg, epoch),
-            model=model,
-            normalizer_stats=normalizer.state_dict(),
-            config=cfg,
-            epoch=epoch
-        )
-        checkpoint_paths.append(path)
+        if epoch % cfg.checkpoint_every == 0 or epoch == cfg.epochs:
+            path = save_checkpoint(
+                path=checkpoint_path(cfg, epoch),
+                model=model,
+                normalizer_stats=normalizer.state_dict(),
+                config=cfg,
+                epoch=epoch
+            )
+            checkpoint_paths.append(path)
 
     return TrainResult(
         history=history,

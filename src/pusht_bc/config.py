@@ -60,17 +60,20 @@ class Config:
         cache_path: feature cache written by scripts/cache_features.py.
         freeze_encoder: keep the ResNet-18 frozen (image path only can set False).
         crop: crop size for the image path (random in training, center at eval), or None.
-        hidden_dim: MLP hidden width.
+        hidden_dim: MLP hidden width, or the channels of the conv1d flow network.
         chunk_size: actions predicted per call (action chunking), or None.
         n_execute: actions executed per predicted chunk; required with chunk_size.
         loss: "mse" or "l1".
         head: "regression" (the MLP outputs the action(s), trained with cfg.loss) or "flow" (flow matching:
             the MLP outputs a velocity and actions are sampled from noise; requires chunk_size and loss "mse").
         flow_steps: Euler integration steps when sampling from the flow head.
+        flow_net: velocity network of the flow head: "mlp" (on the flattened chunk) or "conv1d" (1D convolutions
+            over the chunk's time axis, conditioned on the observation and t with FiLM).
         batch_size: batch size.
         lr: AdamW learning rate.
         weight_decay: AdamW weight decay.
         epochs: training epochs.
+        checkpoint_every: save a checkpoint every this many epochs (the last epoch is always saved).
         eval: evaluation settings.
         output_dir: root folder for runs.
         num_workers: DataLoader workers for the image path (0 = main process).
@@ -91,10 +94,12 @@ class Config:
     loss: str = "mse"
     head: str = "regression"
     flow_steps: int = 10
+    flow_net: str = "mlp"
     batch_size: int = 256
     lr: float = 1.0e-3
     weight_decay: float = 1.0e-4
     epochs: int = 50
+    checkpoint_every: int = 1
     eval: EvalConfig = field(default_factory=EvalConfig)
     output_dir: str = "runs"
     num_workers: int = 0
@@ -111,6 +116,12 @@ class Config:
                 raise ValueError("head 'flow' requires loss 'mse' (flow matching regresses the velocity with MSE)")
         if self.flow_steps < 1:
             raise ValueError(f"flow_steps must be >= 1, got {self.flow_steps}")
+        if self.flow_net not in ("mlp", "conv1d"):
+            raise ValueError(f"flow_net must be 'mlp' or 'conv1d', got {self.flow_net!r}")
+        if self.flow_net != "mlp" and self.head != "flow":
+            raise ValueError("flow_net 'conv1d' requires head 'flow'")
+        if self.checkpoint_every < 1:
+            raise ValueError(f"checkpoint_every must be >= 1, got {self.checkpoint_every}")
         if not 0.0 < self.val_fraction < 1.0:
             raise ValueError(f"val_fraction must be in (0, 1), got {self.val_fraction}")
         if not 0.0 < self.train_episode_fraction <= 1.0:

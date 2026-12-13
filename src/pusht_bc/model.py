@@ -89,13 +89,86 @@ def time_embedding(t: torch.Tensor, dim: int = 32, max_freq: float = 1000.0) -> 
     angles = t[:, None] * freqs[None, :]
     return torch.cat([torch.sin(angles), torch.cos(angles)], dim=-1)
 
+class FiLMResBlock(nn.Module):
+    """
+    Residual block of two 1D convolutions over the time axis; a conditioning vector sets a
+    per-channel scale and shift (FiLM) between them.
+
+    Args:
+        channels: channels in and out.
+        cond_dim: size of the conditioning vector.
+        kernel_size: odd convolution kernel size (the time length is kept).
+        groups: GroupNorm groups.
+    """
+    def __init__(self, channels: int, cond_dim: int, kernel_size: int = 3, groups: int = 8):
+        super().__init__()
+
+        self.conv1 = nn.Conv1d(channels, channels, kernel_size, padding=kernel_size // 2)
+        self.norm1 = nn.GroupNorm(groups, channels)
+        self.film = nn.Linear(cond_dim, 2 * channels)
+        self.conv2 = nn.Conv1d(channels, channels, kernel_size, padding=kernel_size // 2)
+        self.norm2 = nn.GroupNorm(groups, channels)
+        self.act = nn.Mish()
+
+    def forward(self, h: torch.Tensor, c: torch.Tensor) -> torch.Tensor:
+        """
+        Apply the block.
+
+        Args:
+            h: (B, channels, K) features.
+            c: (B, cond_dim) conditioning vector.
+        Returns:
+            (B, channels, K).
+        """
+        y = self.act(self.norm1(self.conv1(h)))
+        scale, shift = self.film(c).chunk(2, dim=-1)
+        y = y * (1 + scale[..., None]) + shift[..., None]
+        y = self.act(self.norm2(self.conv2(y)))
+        return h + y
+
+class ConvVelocityNet(nn.Module):
+    """
+    Velocity network with structure over time: 1D convolutions along the chunk's K steps, so
+    neighbouring actions are predicted together, conditioned on the observation and t with FiLM.
+    A small version of Diffusion Policy's conditional 1D UNet, without down/upsampling (K is short).
+
+    Args:
+        action_dim: size of one action (input and output channels).
+        cond_dim: size of the conditioning vector (time embedding + observation).
+        channels: hidden channels.
+        n_blocks: residual blocks.
+        kernel_size: odd convolution kernel size.
+    """
+    def __init__(self, action_dim: int, cond_dim: int, channels: int = 64, n_blocks: int = 2, kernel_size: int = 3):
+        super().__init__()
+
+        self.inp = nn.Conv1d(action_dim, channels, kernel_size, padding=kernel_size // 2)
+        self.blocks = nn.ModuleList(FiLMResBlock(channels, cond_dim, kernel_size) for _ in range(n_blocks))
+        self.out = nn.Conv1d(channels, action_dim, 1)
+
+    def forward(self, x_t: torch.Tensor, c: torch.Tensor) -> torch.Tensor:
+        """
+        Predict the velocity of a chunk.
+
+        Args:
+            x_t: (B, K, action_dim) noisy chunk.
+            c: (B, cond_dim) conditioning vector.
+        Returns:
+            (B, K, action_dim).
+        """
+        h = self.inp(x_t.transpose(1, 2))
+        for block in self.blocks:
+            h = block(h, c)
+        return self.out(h).transpose(1, 2)
+
 class FlowMatchingPolicy(nn.Module):
     """
     Flow-matching policy: image features + pusher state -> a sampled chunk of normalized actions.
 
     Convention: t = 0 is Gaussian noise x0, t = 1 is the action chunk x1, and x_t = (1 - t) x0 + t x1.
-    The MLP self.head learns the velocity v(x_t, t, cond) of that straight path, x1 - x0; sampling
-    integrates it from noise with flow_steps Euler steps. Same attribute convention as BCPolicy
+    The network self.head learns the velocity v(x_t, t, cond) of that straight path, x1 - x0; sampling
+    integrates it from noise with flow_steps Euler steps. self.head is an MLP on the flattened chunk
+    (flow_net "mlp") or a ConvVelocityNet over its time axis ("conv1d"). Same attribute convention as BCPolicy
     (self.encoder, self.head), so checkpoints store and load it the same way; the time embedding has
     no parameters.
 
@@ -103,11 +176,12 @@ class FlowMatchingPolicy(nn.Module):
         encoder: maps (B, 3, H, W) normalized images to (B, feat_dim), or None for cached features.
         feat_dim: encoder output size.
         state_dim: pusher state size.
-        hidden_dim: width of the two hidden layers.
+        hidden_dim: width of the two hidden layers ("mlp"), or hidden channels ("conv1d").
         action_dim: size of one action.
         chunk_size: K, actions per chunk.
         time_dim: size of the time embedding.
         flow_steps: Euler steps when sampling.
+        flow_net: "mlp" or "conv1d".
     """
     def __init__(
         self,
@@ -119,6 +193,7 @@ class FlowMatchingPolicy(nn.Module):
         chunk_size: int = 8,
         time_dim: int = 32,
         flow_steps: int = 10,
+        flow_net: str = "mlp",
     ):
         super().__init__()
 
@@ -127,14 +202,20 @@ class FlowMatchingPolicy(nn.Module):
         self.action_dim = action_dim
         self.time_dim = time_dim
         self.flow_steps = flow_steps
+        self.flow_net = flow_net
         chunk_dim = chunk_size * action_dim
-        self.head = nn.Sequential(
-            nn.Linear(in_features=chunk_dim + time_dim + feat_dim + state_dim, out_features=hidden_dim),
-            nn.ReLU(),
-            nn.Linear(in_features=hidden_dim, out_features=hidden_dim),
-            nn.ReLU(),
-            nn.Linear(in_features=hidden_dim, out_features=chunk_dim)
-        )
+        if flow_net == "mlp":
+            self.head = nn.Sequential(
+                nn.Linear(in_features=chunk_dim + time_dim + feat_dim + state_dim, out_features=hidden_dim),
+                nn.ReLU(),
+                nn.Linear(in_features=hidden_dim, out_features=hidden_dim),
+                nn.ReLU(),
+                nn.Linear(in_features=hidden_dim, out_features=chunk_dim)
+            )
+        elif flow_net == "conv1d":
+            self.head = ConvVelocityNet(action_dim, time_dim + feat_dim + state_dim, channels=hidden_dim)
+        else:
+            raise ValueError(f"flow_net must be 'mlp' or 'conv1d', got {flow_net!r}")
 
     def condition(self, obs_feat_or_image: torch.Tensor, state_norm: torch.Tensor) -> torch.Tensor:
         """
@@ -164,7 +245,11 @@ class FlowMatchingPolicy(nn.Module):
         Returns:
             (B, K, 2).
         """
-        x = torch.cat([x_t.flatten(1), time_embedding(t, self.time_dim), cond], dim=-1)
+        t_emb = time_embedding(t, self.time_dim)
+        if self.flow_net == "conv1d":
+            return self.head(x_t, torch.cat([t_emb, cond], dim=-1))
+
+        x = torch.cat([x_t.flatten(1), t_emb, cond], dim=-1)
         return self.head(x).reshape(x_t.shape)
 
     def flow_loss(

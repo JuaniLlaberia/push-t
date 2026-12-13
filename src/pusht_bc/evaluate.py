@@ -123,6 +123,7 @@ def load_policy_for_eval(checkpoint_path, device) -> tuple[nn.Module, dict]:
             hidden_dim=cfg.hidden_dim,
             chunk_size=cfg.chunk_size,
             flow_steps=cfg.flow_steps,
+            flow_net=cfg.flow_net,
         )
     else:
         model = BCPolicy(encoder=make_resnet18_encoder(), hidden_dim=cfg.hidden_dim, chunk_size=cfg.chunk_size)
